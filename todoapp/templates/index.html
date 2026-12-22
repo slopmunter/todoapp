@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% block title %}Your todos · todothing{% endblock %}
+
+{% macro todo_item(todo, is_done, csrf) %}
+<li class="todo{% if is_done %} done{% endif %}">
+  <div class="todo-content">
+    <h3>{{ todo.title }}</h3>
+    {% if todo.notes %}
+      <p class="notes">{{ todo.notes }}</p>
+    {% endif %}
+    <p class="meta">
+      {% if todo.updated_at and todo.updated_at != todo.created_at %}
+        Updated {{ todo.updated_display }}
+      {% else %}
+        Added {{ todo.created_display }}
+      {% endif %}
+    </p>
+  </div>
+
+  <div class="todo-actions">
+    <form method="post" action="{{ url_for('main.toggle_todo', todo_id=todo.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <button type="submit" class="ghost">{{ "Reopen" if is_done else "Done" }}</button>
+    </form>
+
+    <details class="edit-details">
+      <summary class="ghost">Edit</summary>
+      <form method="post" action="{{ url_for('main.edit_todo', todo_id=todo.id) }}" class="edit-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf }}">
+        <label>
+          Title
+          <input type="text" name="title" value="{{ todo.title }}" maxlength="200" required>
+        </label>
+        <label>
+          Notes
+          <textarea name="notes" rows="3" maxlength="5000">{{ todo.notes }}</textarea>
+        </label>
+        <button type="submit" class="primary small">Save changes</button>
+      </form>
+    </details>
+
+    <form method="post" action="{{ url_for('main.delete_todo', todo_id=todo.id) }}"
+          data-confirm="Delete this todo?">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <button type="submit" class="danger-link">Delete</button>
+    </form>
+  </div>
+</li>
+{% endmacro %}
+
+{% block content %}
+<section class="dashboard-head">
+  <div>
+    <h1>Your todos</h1>
+    <p class="subtitle">Each entry is encrypted before it touches SQLite.</p>
+  </div>
+  <span class="lock-badge">Encrypted at rest</span>
+</section>
+
+{% if unreadable %}
+  <div class="flash flash-error" role="alert">
+    {{ unreadable }} todo{{ "s" if unreadable != 1 }} could not be decrypted and
+    {{ "were" if unreadable != 1 else "was" }} skipped.
+  </div>
+{% endif %}
+
+<section class="panel" aria-labelledby="add-heading">
+  <h2 id="add-heading">Add a todo</h2>
+  <form method="post" action="{{ url_for('main.create_todo') }}" class="todo-create">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="grow">
+      Title
+      <input type="text" name="title" maxlength="200" placeholder="What needs doing?"
+             required autofocus>
+    </label>
+    <label class="grow">
+      Notes <span class="optional">optional</span>
+      <textarea name="notes" rows="2" maxlength="5000"
+                placeholder="Details, links, context…"></textarea>
+    </label>
+    <button type="submit" class="primary">Add todo</button>
+  </form>
+</section>
+
+<section class="list-section" aria-labelledby="open-heading">
+  <div class="section-head">
+    <h2 id="open-heading">Open</h2>
+    <span class="count">{{ active|length }}</span>
+  </div>
+  {% if active %}
+    <ul class="todo-list">
+      {% for todo in active %}{{ todo_item(todo, false, csrf_token) }}{% endfor %}
+    </ul>
+  {% else %}
+    <p class="empty">Nothing open. Enjoy the quiet.</p>
+  {% endif %}
+</section>
+
+{% if completed %}
+<section class="list-section" aria-labelledby="done-heading">
+  <div class="section-head">
+    <h2 id="done-heading">Completed</h2>
+    <span class="count">{{ completed|length }}</span>
+  </div>
+  <ul class="todo-list">
+    {% for todo in completed %}{{ todo_item(todo, true, csrf_token) }}{% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endblock %}

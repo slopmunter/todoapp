@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}todothing{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</head>
+<body>
+  <div class="page">
+    <header class="site-header">
+      <a class="brand" href="{{ url_for('main.index') }}">
+        <span class="brand-mark" aria-hidden="true">✓</span> todothing
+      </a>
+      <nav class="site-nav" aria-label="Account">
+        {% if current_username %}
+          <span class="username">{{ current_username }}</span>
+          <form method="post" action="{{ url_for('main.logout') }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="link-button">Log out</button>
+          </form>
+        {% endif %}
+      </nav>
+    </header>
+
+    {% for category, message in flashes %}
+      <div class="flash flash-{{ category }}" role="status">{{ message }}</div>
+    {% endfor %}
+
+    <main>
+      {% block content %}{% endblock %}
+    </main>
+
+    <footer class="site-footer">
+      <span>Self-hosted.</span>
+      <span>Todo contents encrypted at rest with your password.</span>
+    </footer>
+  </div>
+</body>
+</html>

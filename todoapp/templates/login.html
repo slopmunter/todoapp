@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Log in · todothing{% endblock %}
+{% block content %}
+<section class="auth-card">
+  <h1>Welcome back</h1>
+  <p class="subtitle">Log in to unlock your encrypted todos.</p>
+
+  {% if error %}
+    <div class="flash flash-error" role="alert">{{ error }}</div>
+  {% endif %}
+
+  <form method="post" action="{{ url_for('main.login') }}" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>
+      Username
+      <input type="text" name="username" value="{{ username }}" maxlength="32"
+             autocomplete="username" required autofocus>
+    </label>
+    <label>
+      Password
+      <input type="password" name="password" maxlength="1024"
+             autocomplete="current-password" required>
+    </label>
+    <button type="submit" class="primary">Log in</button>
+  </form>
+
+  <p class="switch">New here? <a href="{{ url_for('main.register') }}">Create an account</a>.</p>
+</section>
+{% endblock %}

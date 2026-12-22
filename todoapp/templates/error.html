@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}{{ code }} · todothing{% endblock %}
+{% block content %}
+<section class="error-card">
+  <p class="error-code">{{ code }}</p>
+  <h1>{% if code == 404 %}Not found{% elif code == 400 %}That form expired{% else %}Something went wrong{% endif %}</h1>
+  <p class="subtitle">{{ message }}</p>
+  {% if current_username %}
+    <a class="button primary" href="{{ url_for('main.index') }}">Back to your todos</a>
+  {% else %}
+    <a class="button primary" href="{{ url_for('main.login') }}">Back to login</a>
+  {% endif %}
+</section>
+{% endblock %}

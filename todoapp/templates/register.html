@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Create account · todothing{% endblock %}
+{% block content %}
+<section class="auth-card">
+  <h1>Create your account</h1>
+  <p class="subtitle">Your todos are encrypted with your password, on this server.</p>
+
+  {% if error %}
+    <div class="flash flash-error" role="alert">{{ error }}</div>
+  {% endif %}
+
+  <div class="notice">
+    There is no password reset. If you forget your password, your todos cannot be recovered.
+  </div>
+
+  <form method="post" action="{{ url_for('main.register') }}" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>
+      Username
+      <input type="text" name="username" value="{{ username }}" minlength="3"
+             maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9_.-]{2,31}"
+             autocomplete="username" required autofocus>
+    </label>
+    <label>
+      Password
+      <input type="password" name="password" minlength="12" maxlength="1024"
+             autocomplete="new-password" required>
+      <span class="hint">At least 12 characters. Longer is better.</span>
+    </label>
+    <label>
+      Confirm password
+      <input type="password" name="confirm" minlength="12" maxlength="1024"
+             autocomplete="new-password" required>
+    </label>
+    <button type="submit" class="primary">Create account</button>
+  </form>
+
+  <p class="switch">Already have an account? <a href="{{ url_for('main.login') }}">Log in</a>.</p>
+</section>
+{% endblock %}
