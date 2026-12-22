@@ -3,9 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
   <title>{% block title %}todothing{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
   <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+  {% block scripts %}{% endblock %}
 </head>
 <body>
   <div class="page">
@@ -34,7 +36,7 @@
 
     <footer class="site-footer">
       <span>Self-hosted.</span>
-      <span>Todo contents encrypted at rest with your password.</span>
+      <span>Titles and notes stay end-to-end encrypted in your browser.</span>
     </footer>
   </div>
 </body>

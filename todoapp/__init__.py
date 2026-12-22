@@ -7,7 +7,7 @@ import os
 import time
 from pathlib import Path
 
-from flask import Flask, abort, g, render_template, request
+from flask import Flask, abort, g, jsonify, render_template, request
 
 from . import db
 from .sessions import SessionStore
@@ -153,48 +153,28 @@ def create_app(test_config: dict | None = None) -> Flask:
             "flashes": flashes,
         }
 
+    def error_response(code: int, message: str):
+        if request.path.startswith("/api/"):
+            return jsonify(error=message), code
+        return render_template("error.html", code=code, message=message), code
+
     @app.errorhandler(400)
     def bad_request(error):
-        return (
-            render_template(
-                "error.html",
-                code=400,
-                message=getattr(error, "description", "Bad request."),
-            ),
+        return error_response(
             400,
+            getattr(error, "description", "Bad request."),
         )
 
     @app.errorhandler(404)
     def not_found(_error):
-        return (
-            render_template(
-                "error.html",
-                code=404,
-                message="That page or todo could not be found.",
-            ),
-            404,
-        )
+        return error_response(404, "That page or todo could not be found.")
 
     @app.errorhandler(413)
     def too_large(_error):
-        return (
-            render_template(
-                "error.html",
-                code=413,
-                message="That request was too large.",
-            ),
-            413,
-        )
+        return error_response(413, "That request was too large.")
 
     @app.errorhandler(500)
     def server_error(_error):
-        return (
-            render_template(
-                "error.html",
-                code=500,
-                message="Something went wrong on the server.",
-            ),
-            500,
-        )
+        return error_response(500, "Something went wrong on the server.")
 
     return app

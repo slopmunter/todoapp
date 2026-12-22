@@ -23,6 +23,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html {
   min-height: 100%;
 }
@@ -277,6 +281,13 @@ summary:focus-visible {
   outline-offset: 2px;
 }
 
+button:disabled,
+input:disabled,
+textarea:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
 .primary {
   background: var(--accent);
   color: #fff;
@@ -356,6 +367,64 @@ summary:focus-visible {
 
 .panel h2 {
   margin-bottom: 0.7rem;
+}
+
+.vault-panel {
+  border-color: #cfe5df;
+  background:
+    linear-gradient(135deg, rgba(217, 241, 236, 0.42), transparent 55%),
+    var(--surface);
+}
+
+.vault-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.5rem;
+}
+
+.vault-head h2 {
+  margin-bottom: 0.25rem;
+}
+
+.vault-head .hint {
+  max-width: 34rem;
+  margin: 0;
+}
+
+.vault-status {
+  min-height: 1.4em;
+  margin: 0.35rem 0 0.7rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.error-text {
+  color: var(--danger) !important;
+}
+
+.vault-form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.8rem;
+  max-width: 28rem;
+}
+
+.vault-form label {
+  width: 100%;
+}
+
+.lock-badge-open {
+  border-color: #b9dfc2;
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.locked-note {
+  color: var(--muted);
+  font-style: italic;
 }
 
 .todo-create {

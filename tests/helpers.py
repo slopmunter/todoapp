@@ -1,7 +1,14 @@
+import base64
+import os
 import re
+import uuid
 
 CSRF_RE = re.compile(rb'name="csrf_token" value="([^"]+)"')
 PASSWORD = "correct horse battery staple"
+
+
+def b64(value: bytes) -> str:
+    return base64.b64encode(value).decode("ascii")
 
 
 def csrf_from(response) -> str:
@@ -62,10 +69,17 @@ def logout(client):
     )
 
 
-def add_todo(client, title: str, notes: str = ""):
+def add_todo(
+    client,
+    content_nonce: str | None = None,
+    content_ciphertext: str | None = None,
+    todo_id: str | None = None,
+):
     token = csrf_for(client, "/")
-    return client.post(
-        "/todos",
-        data={"csrf_token": token, "title": title, "notes": notes},
-        follow_redirects=True,
-    )
+    data = {
+        "csrf_token": token,
+        "todo_id": todo_id or str(uuid.uuid4()),
+        "content_nonce": content_nonce or b64(os.urandom(12)),
+        "content_ciphertext": content_ciphertext or b64(os.urandom(60)),
+    }
+    return client.post("/todos", data=data, follow_redirects=True)

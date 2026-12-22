@@ -2,12 +2,26 @@
 {% block title %}Your todos · todothing{% endblock %}
 
 {% macro todo_item(todo, is_done, csrf) %}
-<li class="todo{% if is_done %} done{% endif %}">
+<li class="todo{% if is_done %} done{% endif %}"
+    data-todo-id="{{ todo.id }}"
+    data-content-nonce="{{ todo.content_nonce }}"
+    data-content-ciphertext="{{ todo.content_ciphertext }}"
+    data-note-nonce="{{ todo.notes_nonce }}"
+    data-note-ciphertext="{{ todo.notes_ciphertext }}">
   <div class="todo-content">
-    <h3>{{ todo.title }}</h3>
-    {% if todo.notes %}
-      <p class="notes">{{ todo.notes }}</p>
-    {% endif %}
+    <h3 class="title-display locked-note">
+      {% if todo.content_ciphertext %}
+        Title is encrypted. Unlock the private vault to read it.
+      {% else %}
+        Legacy todo. Unlock the private vault to migrate it.
+      {% endif %}
+    </h3>
+    <p class="notes note-display locked-note"
+       {% if not todo.notes_ciphertext %}hidden{% endif %}>
+      {% if todo.notes_ciphertext %}
+        Note is encrypted. Unlock the private vault to read it.
+      {% endif %}
+    </p>
     <p class="meta">
       {% if todo.updated_at and todo.updated_at != todo.created_at %}
         Updated {{ todo.updated_display }}
@@ -29,13 +43,17 @@
         <input type="hidden" name="csrf_token" value="{{ csrf }}">
         <label>
           Title
-          <input type="text" name="title" value="{{ todo.title }}" maxlength="200" required>
+          <input type="text" class="title-editor" maxlength="200" required disabled
+                 placeholder="Unlock the private vault to edit…">
         </label>
         <label>
-          Notes
-          <textarea name="notes" rows="3" maxlength="5000">{{ todo.notes }}</textarea>
+          Notes <span class="optional">encrypted in your browser</span>
+          <textarea class="note-editor" rows="3" maxlength="5000" disabled
+                    placeholder="Unlock the private vault to edit…"></textarea>
         </label>
-        <button type="submit" class="primary small">Save changes</button>
+        <input type="hidden" name="content_nonce" class="content-nonce" disabled>
+        <input type="hidden" name="content_ciphertext" class="content-ciphertext" disabled>
+        <button type="submit" class="primary small vault-action" disabled>Save changes</button>
       </form>
     </details>
 
@@ -52,7 +70,7 @@
 <section class="dashboard-head">
   <div>
     <h1>Your todos</h1>
-    <p class="subtitle">Each entry is encrypted before it touches SQLite.</p>
+    <p class="subtitle">Titles and notes are end-to-end encrypted in your browser.</p>
   </div>
   <span class="lock-badge">Encrypted at rest</span>
 </section>
@@ -64,21 +82,83 @@
   </div>
 {% endif %}
 
+{% if legacy_content %}
+  <div class="notice">
+    {{ legacy_content }} todo{{ "s" if legacy_content != 1 }} still
+    {{ "have" if legacy_content != 1 else "has" }} content in the old
+    server-encrypted format. Create or unlock the private vault and the browser
+    will migrate {{ "them" if legacy_content != 1 else "it" }} automatically.
+  </div>
+{% endif %}
+
+<section id="notes-vault" class="panel vault-panel"
+         data-user-id="{{ user_id }}"
+         data-configured="{{ '1' if vault_configured else '0' }}"
+         data-salt="{{ vault_salt }}"
+         data-check-nonce="{{ vault_check_nonce }}"
+         data-check-ciphertext="{{ vault_check_ciphertext }}">
+  <div class="vault-head">
+    <div>
+      <h2>Private vault</h2>
+      <p class="hint">
+        Titles and notes are encrypted and decrypted in your browser with a
+        passphrase that is never sent to the server.
+      </p>
+    </div>
+    <span id="vault-state" class="lock-badge">Locked</span>
+  </div>
+
+  <p id="vault-status" class="vault-status" role="status"></p>
+
+  <form id="vault-create-form" class="vault-form" method="post" hidden>
+    <label>
+      New vault passphrase
+      <input id="vault-new-passphrase" type="password" minlength="12"
+             autocomplete="new-password">
+      <span class="hint">
+        At least 12 characters, and different from your login password.
+        There is no recovery if you forget it.
+      </span>
+    </label>
+    <label>
+      Confirm vault passphrase
+      <input id="vault-confirm-passphrase" type="password" minlength="12"
+             autocomplete="new-password">
+    </label>
+    <button type="submit" class="primary">Create private vault</button>
+  </form>
+
+  <form id="vault-unlock-form" class="vault-form" method="post" hidden>
+    <label>
+      Vault passphrase
+      <input id="vault-passphrase" type="password"
+             autocomplete="off">
+    </label>
+    <button type="submit" class="primary">Unlock vault</button>
+  </form>
+
+  <button id="vault-lock" type="button" class="ghost" hidden>Lock vault</button>
+</section>
+
 <section class="panel" aria-labelledby="add-heading">
   <h2 id="add-heading">Add a todo</h2>
-  <form method="post" action="{{ url_for('main.create_todo') }}" class="todo-create">
+  <form id="create-todo-form" method="post" action="{{ url_for('main.create_todo') }}"
+        class="todo-create" data-todo-id="{{ new_todo_id }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="todo_id" value="{{ new_todo_id }}">
     <label class="grow">
       Title
-      <input type="text" name="title" maxlength="200" placeholder="What needs doing?"
-             required autofocus>
+      <input type="text" class="title-editor" maxlength="200"
+             placeholder="Unlock the private vault to add a todo…" required disabled>
     </label>
     <label class="grow">
-      Notes <span class="optional">optional</span>
-      <textarea name="notes" rows="2" maxlength="5000"
-                placeholder="Details, links, context…"></textarea>
+      Notes <span class="optional">encrypted in your browser</span>
+      <textarea class="note-editor" rows="2" maxlength="5000"
+                placeholder="Unlock the private vault to add notes…" disabled></textarea>
     </label>
-    <button type="submit" class="primary">Add todo</button>
+    <input type="hidden" name="content_nonce" class="content-nonce" disabled>
+    <input type="hidden" name="content_ciphertext" class="content-ciphertext" disabled>
+    <button type="submit" class="primary vault-action" disabled>Add todo</button>
   </form>
 </section>
 
@@ -107,4 +187,8 @@
   </ul>
 </section>
 {% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='notes.js') }}" defer></script>
 {% endblock %}

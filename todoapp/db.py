@@ -17,14 +17,21 @@ CREATE TABLE IF NOT EXISTS users (
     kdf_time_cost   INTEGER NOT NULL,
     kdf_memory_cost INTEGER NOT NULL,
     kdf_parallelism INTEGER NOT NULL,
-    created_at      TEXT NOT NULL
+    created_at      TEXT NOT NULL,
+    notes_salt            BLOB,
+    notes_check_nonce     BLOB,
+    notes_check_ciphertext BLOB
 );
 
 CREATE TABLE IF NOT EXISTS todos (
     id          TEXT PRIMARY KEY,
     user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     nonce       BLOB NOT NULL,
-    ciphertext  BLOB NOT NULL
+    ciphertext  BLOB NOT NULL,
+    content_nonce      BLOB,
+    content_ciphertext BLOB,
+    notes_nonce        BLOB,
+    notes_ciphertext   BLOB
 );
 
 CREATE INDEX IF NOT EXISTS idx_todos_user_id ON todos(user_id);
@@ -52,6 +59,32 @@ def close_db(_exception: BaseException | None = None) -> None:
         db.close()
 
 
+def _ensure_columns(conn: sqlite3.Connection) -> None:
+    """Add columns introduced after the first schema version."""
+    additions = {
+        "users": {
+            "notes_salt": "BLOB",
+            "notes_check_nonce": "BLOB",
+            "notes_check_ciphertext": "BLOB",
+        },
+        "todos": {
+            "content_nonce": "BLOB",
+            "content_ciphertext": "BLOB",
+            "notes_nonce": "BLOB",
+            "notes_ciphertext": "BLOB",
+        },
+    }
+    for table, columns in additions.items():
+        existing = {
+            row["name"] for row in conn.execute(f"PRAGMA table_info({table})")
+        }
+        for column, declaration in columns.items():
+            if column not in existing:
+                conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN {column} {declaration}"
+                )
+
+
 def init_db(app) -> None:
     path = Path(app.config["DATABASE"])
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -59,6 +92,7 @@ def init_db(app) -> None:
     try:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
+        _ensure_columns(conn)
         conn.commit()
     finally:
         conn.close()
