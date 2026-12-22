@@ -1,0 +1,27 @@
+services:
+  todothing:
+    build: .
+    image: todothing:local
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      DATABASE_PATH: /data/todothing.sqlite3
+      COOKIE_SECURE: "${COOKIE_SECURE:-0}"
+      SESSION_HOURS: "${SESSION_HOURS:-12}"
+      ANON_SESSION_MINUTES: "${ANON_SESSION_MINUTES:-60}"
+      ARGON2_TIME_COST: "${ARGON2_TIME_COST:-3}"
+      ARGON2_MEMORY_COST: "${ARGON2_MEMORY_COST:-65536}"
+      ARGON2_PARALLELISM: "${ARGON2_PARALLELISM:-4}"
+    volumes:
+      - todothing-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  todothing-data:
