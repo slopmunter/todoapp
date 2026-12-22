@@ -20,7 +20,11 @@ CREATE TABLE IF NOT EXISTS users (
     created_at      TEXT NOT NULL,
     notes_salt            BLOB,
     notes_check_nonce     BLOB,
-    notes_check_ciphertext BLOB
+    notes_check_ciphertext BLOB,
+    totp_secret_nonce      BLOB,
+    totp_secret_ciphertext BLOB,
+    totp_enabled_at        TEXT,
+    totp_last_counter      INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS todos (
@@ -35,6 +39,27 @@ CREATE TABLE IF NOT EXISTS todos (
 );
 
 CREATE INDEX IF NOT EXISTS idx_todos_user_id ON todos(user_id);
+
+CREATE TABLE IF NOT EXISTS recovery_codes (
+    user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    code_hash BLOB NOT NULL,
+    used_at   TEXT,
+    PRIMARY KEY (user_id, code_hash)
+);
+
+CREATE TABLE IF NOT EXISTS passkeys (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    credential_id BLOB NOT NULL UNIQUE,
+    public_key    BLOB NOT NULL,
+    sign_count    INTEGER NOT NULL DEFAULT 0,
+    transports    TEXT,
+    name          TEXT NOT NULL,
+    created_at    TEXT NOT NULL,
+    last_used_at  TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_passkeys_user_id ON passkeys(user_id);
 """
 
 
@@ -66,6 +91,10 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
             "notes_salt": "BLOB",
             "notes_check_nonce": "BLOB",
             "notes_check_ciphertext": "BLOB",
+            "totp_secret_nonce": "BLOB",
+            "totp_secret_ciphertext": "BLOB",
+            "totp_enabled_at": "TEXT",
+            "totp_last_counter": "INTEGER",
         },
         "todos": {
             "content_nonce": "BLOB",

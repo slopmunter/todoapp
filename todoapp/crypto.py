@@ -37,7 +37,11 @@ DEFAULT_MEMORY_COST = 64 * 1024  # KiB
 DEFAULT_PARALLELISM = 4
 
 
-class TodoDecryptionError(Exception):
+class DecryptionError(Exception):
+    """Ciphertext could not be authenticated and decrypted."""
+
+
+class TodoDecryptionError(DecryptionError):
     """A todo could not be authenticated and decrypted."""
 
 
@@ -106,6 +110,25 @@ def unlock(
 def burn_password_check(password: str, params: KdfParams) -> None:
     """Spend the same work as a real login when the username does not exist."""
     derive_master(password, b"\x00" * SALT_SIZE, params)
+
+
+def encrypt_bytes(key: bytes, plaintext: bytes, aad: bytes) -> tuple[bytes, bytes]:
+    """Encrypt arbitrary bytes with AES-256-GCM, returning (nonce, ciphertext)."""
+    nonce = os.urandom(NONCE_SIZE)
+    return nonce, AESGCM(key).encrypt(nonce, plaintext, aad)
+
+
+def decrypt_bytes(
+    key: bytes,
+    nonce: bytes,
+    ciphertext: bytes,
+    aad: bytes,
+) -> bytes:
+    """Authenticate and decrypt bytes produced by encrypt_bytes."""
+    try:
+        return AESGCM(key).decrypt(nonce, ciphertext, aad)
+    except (InvalidTag, ValueError) as exc:
+        raise DecryptionError("authenticated decryption failed") from exc
 
 
 def _todo_aad(user_id: int, todo_id: str) -> bytes:

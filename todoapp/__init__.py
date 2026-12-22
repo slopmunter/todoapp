@@ -34,6 +34,8 @@ def create_app(test_config: dict | None = None) -> Flask:
         ARGON2_TIME_COST=int(os.environ.get("ARGON2_TIME_COST", "3")),
         ARGON2_MEMORY_COST=int(os.environ.get("ARGON2_MEMORY_COST", "65536")),
         ARGON2_PARALLELISM=int(os.environ.get("ARGON2_PARALLELISM", "4")),
+        WEBAUTHN_RP_ID=os.environ.get("WEBAUTHN_RP_ID") or None,
+        WEBAUTHN_ORIGIN=os.environ.get("WEBAUTHN_ORIGIN") or None,
         SESSION_COOKIE_NAME="todothing_session",
         MAX_CONTENT_LENGTH=1024 * 1024,
     )

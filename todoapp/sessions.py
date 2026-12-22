@@ -24,6 +24,18 @@ class Session:
     created_at: float
     expires_at: float
     flashes: list[tuple[str, str]] = field(default_factory=list)
+    pending_user_id: int | None = None
+    pending_username: str | None = None
+    pending_key: bytes | None = None
+    pending_expires: float = 0.0
+    pending_attempts: int = 0
+    pending_totp_secret: str | None = None
+    pending_totp_created_at: float = 0.0
+    recovery_codes_once: list[str] = field(default_factory=list)
+    webauthn_challenge: bytes | None = None
+    webauthn_flow: str | None = None
+    webauthn_user_id: int | None = None
+    webauthn_expires: float = 0.0
 
     @property
     def authenticated(self) -> bool:

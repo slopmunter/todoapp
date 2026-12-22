@@ -13,6 +13,8 @@ services:
       ARGON2_TIME_COST: "${ARGON2_TIME_COST:-3}"
       ARGON2_MEMORY_COST: "${ARGON2_MEMORY_COST:-65536}"
       ARGON2_PARALLELISM: "${ARGON2_PARALLELISM:-4}"
+      WEBAUTHN_RP_ID: "${WEBAUTHN_RP_ID:-}"
+      WEBAUTHN_ORIGIN: "${WEBAUTHN_ORIGIN:-}"
     volumes:
       - todothing-data:/data
     read_only: true

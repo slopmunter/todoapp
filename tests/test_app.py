@@ -87,13 +87,26 @@ def test_existing_database_gets_content_and_vault_columns(tmp_path):
         todo_columns = {
             row[1] for row in conn.execute("PRAGMA table_info(todos)")
         }
-    assert {"notes_salt", "notes_check_nonce", "notes_check_ciphertext"} <= user_columns
+    assert {
+        "notes_salt",
+        "notes_check_nonce",
+        "notes_check_ciphertext",
+        "totp_secret_nonce",
+        "totp_secret_ciphertext",
+        "totp_enabled_at",
+        "totp_last_counter",
+    } <= user_columns
     assert {
         "content_nonce",
         "content_ciphertext",
         "notes_nonce",
         "notes_ciphertext",
     } <= todo_columns
+    with sqlite3.connect(path) as conn:
+        recovery_table = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='recovery_codes'"
+        ).fetchone()
+    assert recovery_table is not None
 
 
 def test_todo_metadata_is_encrypted_with_the_login_password(app, client):

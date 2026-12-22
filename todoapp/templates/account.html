@@ -1,0 +1,140 @@
+{% extends "base.html" %}
+{% block title %}Account · todothing{% endblock %}
+{% block content %}
+<section class="dashboard-head">
+  <div>
+    <h1>Account</h1>
+    <p class="subtitle">Manage two-factor authentication for {{ current_username }}.</p>
+  </div>
+  <a class="button ghost" href="{{ url_for('main.index') }}">Back to todos</a>
+</section>
+
+{% if totp_enabled or passkeys %}
+  <p class="vault-status">
+    Recovery codes remaining: <strong>{{ recovery_remaining }}</strong>
+  </p>
+{% endif %}
+
+{% if recovery_codes %}
+<section class="panel recovery-panel">
+  <h2>Save your recovery codes</h2>
+  <div class="notice">
+    These codes are shown once. Each one can be used instead of a TOTP or
+    passkey check, and each works only once. Store them somewhere safe and offline.
+  </div>
+  <ul class="recovery-list">
+    {% for code in recovery_codes %}
+      <li><code class="recovery-code">{{ code }}</code></li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+<section class="panel">
+  <div class="section-head">
+    <h2>Two-factor authentication</h2>
+    <span class="lock-badge{% if totp_enabled %} lock-badge-open{% endif %}">
+      {{ "Enabled" if totp_enabled else "Disabled" }}
+    </span>
+  </div>
+
+  {% if totp_enabled %}
+    <p class="subtitle">
+      TOTP is enabled. A TOTP code, passkey or recovery code is required after
+      your password.
+    </p>
+    <form method="post" action="{{ url_for('main.disable_totp') }}" class="vault-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>
+        Password
+        <input type="password" name="password" maxlength="1024"
+               autocomplete="current-password" required>
+      </label>
+      <button type="submit" class="danger-button">Disable two-factor authentication</button>
+    </form>
+  {% elif setup_secret %}
+    <p class="subtitle">
+      Add this secret to your authenticator app, then enter the current code to
+      finish setup. The secret is shown only during this setup.
+    </p>
+    <p class="setup-label">Authenticator secret</p>
+    <code id="totp-secret" class="totp-secret"
+          data-secret="{{ setup_secret }}">{{ setup_secret_display }}</code>
+    <p class="setup-label">Setup URI</p>
+    <code class="secret-uri">{{ setup_uri }}</code>
+
+    <form method="post" action="{{ url_for('main.enable_totp') }}" class="vault-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>
+        6-digit code
+        <input type="text" name="code" maxlength="6" inputmode="numeric"
+               pattern="[0-9]{6}" autocomplete="one-time-code" required>
+      </label>
+      <button type="submit" class="primary">Enable two-factor authentication</button>
+    </form>
+    <form method="post" action="{{ url_for('main.cancel_totp_setup') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="link-button">Cancel setup</button>
+    </form>
+  {% else %}
+    <p class="subtitle">
+      Add an authenticator app as a second factor. You will also get one-time
+      recovery codes.
+    </p>
+    <form method="post" action="{{ url_for('main.setup_totp') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="primary">Set up authenticator app</button>
+    </form>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <div class="section-head">
+    <h2>Passkeys</h2>
+    <span class="lock-badge{% if passkeys %} lock-badge-open{% endif %}">
+      {{ passkeys|length }}
+    </span>
+  </div>
+  <p class="subtitle">
+    Passkeys use your device's fingerprint, face, PIN or a security key. They
+    are phishing-resistant and can be used after your password.
+  </p>
+
+  {% if passkeys %}
+    <ul class="passkey-list">
+      {% for passkey in passkeys %}
+        <li>
+          <div class="passkey-info">
+            <strong>{{ passkey.name }}</strong>
+            <span class="hint">
+              Added {{ passkey.created_at }}
+              {% if passkey.last_used_at %} · Last used {{ passkey.last_used_at }}{% endif %}
+            </span>
+          </div>
+          <form method="post"
+                action="{{ url_for('main.delete_passkey', passkey_id=passkey.id) }}"
+                data-confirm="Remove this passkey?">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="danger-link">Remove</button>
+          </form>
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="hint">No passkeys registered yet.</p>
+  {% endif %}
+
+  <div class="passkey-add">
+    <label>
+      Passkey name
+      <input id="passkey-name" type="text" maxlength="50" placeholder="Laptop">
+    </label>
+    <button id="add-passkey" type="button" class="primary">Add a passkey</button>
+    <p id="passkey-status" class="vault-status" role="status"></p>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='webauthn.js') }}" defer></script>
+{% endblock %}

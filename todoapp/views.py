@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 import re
 import sqlite3
+import time
 import uuid
 from datetime import datetime, timezone
 from functools import wraps
+from urllib.parse import urlsplit
 
 from flask import (
     Blueprint,
@@ -23,16 +26,48 @@ from flask import (
 )
 
 from .crypto import (
+    DecryptionError,
     KdfParams,
     TodoDecryptionError,
     burn_password_check,
+    decrypt_bytes,
     decrypt_todo,
+    encrypt_bytes,
     encrypt_todo,
     new_credentials,
     unlock,
 )
 from .db import get_db
 from .sessions import SessionStore
+from .totp import (
+    generate_recovery_codes,
+    generate_secret,
+    hash_recovery_code,
+    normalize_recovery_code,
+    provisioning_uri,
+    verify_totp,
+)
+
+try:  # pragma: no cover - exercised by the Docker/test venv install
+    from webauthn import (
+        generate_authentication_options,
+        generate_registration_options,
+        verify_authentication_response,
+        verify_registration_response,
+    )
+    from webauthn.helpers import base64url_to_bytes, options_to_json
+    from webauthn.helpers.exceptions import WebAuthnException
+    from webauthn.helpers.structs import (
+        AuthenticatorSelectionCriteria,
+        AuthenticatorTransport,
+        PublicKeyCredentialDescriptor,
+        ResidentKeyRequirement,
+        UserVerificationRequirement,
+    )
+
+    WEBAUTHN_AVAILABLE = True
+except ImportError:  # pragma: no cover - useful for source-only environments
+    WEBAUTHN_AVAILABLE = False
 
 bp = Blueprint("main", __name__)
 
@@ -42,6 +77,11 @@ MAX_CONTENT_CIPHERTEXT_BYTES = 64 * 1024
 CONTENT_NONCE_BYTES = 12
 VAULT_SALT_BYTES = 16
 VAULT_CHECK_MAX_BYTES = 1024
+TOTP_PENDING_SECONDS = 5 * 60
+TOTP_SETUP_SECONDS = 10 * 60
+TOTP_MAX_ATTEMPTS = 5
+WEBAUTHN_CHALLENGE_SECONDS = 5 * 60
+MAX_PASSKEY_NAME_CHARS = 50
 
 
 def _utc_now() -> str:
@@ -98,6 +138,226 @@ def _start_user_session(user_id: int, username: str, key: bytes) -> None:
     g.username = username
     g.set_session_cookie = True
     g.clear_session_cookie = False
+
+
+def _totp_aad(user_id: int) -> bytes:
+    return f"todothing/totp/v1/{user_id}".encode("ascii")
+
+
+def _encrypt_totp_secret(
+    key: bytes, user_id: int, secret: str
+) -> tuple[bytes, bytes]:
+    return encrypt_bytes(key, secret.encode("ascii"), _totp_aad(user_id))
+
+
+def _decrypt_totp_secret(
+    key: bytes,
+    user_id: int,
+    nonce: bytes,
+    ciphertext: bytes,
+) -> str:
+    return decrypt_bytes(key, nonce, ciphertext, _totp_aad(user_id)).decode(
+        "ascii"
+    )
+
+
+def _clear_pending_login() -> None:
+    session = g.get("session")
+    if session is None:
+        return
+    session.pending_user_id = None
+    session.pending_username = None
+    session.pending_key = None
+    session.pending_expires = 0.0
+    session.pending_attempts = 0
+    session.webauthn_challenge = None
+    session.webauthn_flow = None
+    session.webauthn_user_id = None
+    session.webauthn_expires = 0.0
+
+
+def _pending_login_valid() -> bool:
+    session = g.get("session")
+    return bool(
+        session is not None
+        and session.pending_user_id is not None
+        and session.pending_key is not None
+        and session.pending_expires > time.time()
+    )
+
+
+def _begin_second_factor_login(user_id: int, username: str, key: bytes) -> None:
+    session = g.session
+    session.pending_user_id = user_id
+    session.pending_username = username
+    session.pending_key = key
+    session.pending_expires = time.time() + TOTP_PENDING_SECONDS
+    session.pending_attempts = 0
+
+
+def _complete_pending_login() -> None:
+    session = g.session
+    _start_user_session(
+        session.pending_user_id,
+        session.pending_username,
+        session.pending_key,
+    )
+
+
+def _clear_totp_setup() -> None:
+    session = g.get("session")
+    if session is None:
+        return
+    session.pending_totp_secret = None
+    session.pending_totp_created_at = 0.0
+
+
+def _pending_totp_setup() -> str | None:
+    session = g.get("session")
+    if (
+        session is None
+        or not session.pending_totp_secret
+        or session.pending_totp_created_at + TOTP_SETUP_SECONDS <= time.time()
+    ):
+        _clear_totp_setup()
+        return None
+    return session.pending_totp_secret
+
+
+def _totp_secret_display(secret: str) -> str:
+    return " ".join(secret[index : index + 4] for index in range(0, len(secret), 4))
+
+
+def _account_context() -> dict:
+    recovery_codes = g.session.recovery_codes_once
+    g.session.recovery_codes_once = []
+    row = get_db().execute(
+        """
+        SELECT totp_secret_ciphertext, totp_enabled_at
+        FROM users WHERE id = ?
+        """,
+        (g.user_id,),
+    ).fetchone()
+    remaining = _recovery_codes_remaining(g.user_id)
+    passkeys = get_db().execute(
+        """
+        SELECT id, name, created_at, last_used_at
+        FROM passkeys WHERE user_id = ? ORDER BY created_at
+        """,
+        (g.user_id,),
+    ).fetchall()
+    setup_secret = _pending_totp_setup()
+    return {
+        "totp_enabled": row["totp_secret_ciphertext"] is not None,
+        "totp_enabled_at": row["totp_enabled_at"],
+        "recovery_remaining": remaining,
+        "passkeys": passkeys,
+        "setup_secret": setup_secret,
+        "setup_secret_display": (
+            _totp_secret_display(setup_secret) if setup_secret else ""
+        ),
+        "setup_uri": (
+            provisioning_uri(setup_secret, g.username) if setup_secret else ""
+        ),
+        "recovery_codes": recovery_codes,
+    }
+
+
+def _webauthn_origin() -> str:
+    configured = current_app.config.get("WEBAUTHN_ORIGIN")
+    if configured:
+        return str(configured).rstrip("/")
+    scheme = "https" if current_app.config["COOKIE_SECURE"] else request.scheme
+    return f"{scheme}://{request.host}"
+
+
+def _webauthn_rp_id() -> str:
+    configured = current_app.config.get("WEBAUTHN_RP_ID")
+    if configured:
+        return str(configured)
+    return urlsplit(_webauthn_origin()).hostname or request.host
+
+
+def _has_passkeys(user_id: int) -> bool:
+    return (
+        get_db().execute(
+            "SELECT 1 FROM passkeys WHERE user_id = ? LIMIT 1", (user_id,)
+        ).fetchone()
+        is not None
+    )
+
+
+def _passkey_descriptors(rows) -> list:
+    descriptors = []
+    for row in rows:
+        transports = []
+        if row["transports"]:
+            try:
+                for value in json.loads(row["transports"]):
+                    try:
+                        transports.append(AuthenticatorTransport(value))
+                    except ValueError:
+                        continue
+            except (TypeError, json.JSONDecodeError):
+                transports = []
+        descriptors.append(
+            PublicKeyCredentialDescriptor(
+                id=row["credential_id"],
+                transports=transports or None,
+            )
+        )
+    return descriptors
+
+
+def _set_webauthn_challenge(flow: str, user_id: int, challenge: bytes) -> None:
+    g.session.webauthn_challenge = challenge
+    g.session.webauthn_flow = flow
+    g.session.webauthn_user_id = user_id
+    g.session.webauthn_expires = time.time() + WEBAUTHN_CHALLENGE_SECONDS
+
+
+def _pop_webauthn_challenge(flow: str, user_id: int) -> bytes | None:
+    session = g.get("session")
+    if session is None:
+        return None
+    challenge = session.webauthn_challenge
+    stored_flow = session.webauthn_flow
+    stored_user_id = session.webauthn_user_id
+    expires = session.webauthn_expires
+    session.webauthn_challenge = None
+    session.webauthn_flow = None
+    session.webauthn_user_id = None
+    session.webauthn_expires = 0.0
+    if (
+        challenge is None
+        or stored_flow != flow
+        or stored_user_id != user_id
+        or expires <= time.time()
+    ):
+        return None
+    return challenge
+
+
+def _recovery_codes_remaining(user_id: int) -> int:
+    return get_db().execute(
+        "SELECT COUNT(*) FROM recovery_codes WHERE user_id = ? AND used_at IS NULL",
+        (user_id,),
+    ).fetchone()[0]
+
+
+def _ensure_recovery_codes(user_id: int) -> list[str]:
+    if get_db().execute(
+        "SELECT 1 FROM recovery_codes WHERE user_id = ? LIMIT 1", (user_id,)
+    ).fetchone():
+        return []
+    codes = generate_recovery_codes()
+    conn = get_db()
+    for code in codes:
+        conn.execute(
+            "INSERT INTO recovery_codes (user_id, code_hash) VALUES (?, ?)",
+            (user_id, hash_recovery_code(user_id, code)),
+        )
+    return codes
 
 
 def login_required(view):
@@ -388,6 +648,10 @@ def register():
 def login():
     if g.get("user_id") is not None:
         return redirect(url_for("main.index"))
+    if _pending_login_valid():
+        return redirect(url_for("main.login_verify"))
+    if g.get("session") is not None and g.session.pending_user_id is not None:
+        _clear_pending_login()
 
     username = ""
     error = None
@@ -415,11 +679,211 @@ def login():
                 )
                 if key is None:
                     error = "Invalid username or password."
+                elif row["totp_secret_ciphertext"] is not None or _has_passkeys(
+                    row["id"]
+                ):
+                    _begin_second_factor_login(row["id"], row["username"], key)
+                    return redirect(url_for("main.login_verify"))
                 else:
                     _start_user_session(row["id"], row["username"], key)
                     return redirect(url_for("main.index"))
 
     return render_template("login.html", username=username, error=error)
+
+
+@bp.route("/login/verify", methods=["GET", "POST"])
+def login_verify():
+    if g.get("user_id") is not None:
+        return redirect(url_for("main.index"))
+    if not _pending_login_valid():
+        _clear_pending_login()
+        return redirect(url_for("main.login"))
+
+    conn = get_db()
+    row = conn.execute(
+        "SELECT * FROM users WHERE id = ?", (g.session.pending_user_id,)
+    ).fetchone()
+    if row is None:
+        _clear_pending_login()
+        _flash("error", "That account no longer exists.")
+        return redirect(url_for("main.login"))
+
+    error = None
+    if request.method == "POST":
+        code = request.form.get("code", "").strip()
+        secret = None
+        if row["totp_secret_ciphertext"] is not None:
+            try:
+                secret = _decrypt_totp_secret(
+                    g.session.pending_key,
+                    row["id"],
+                    row["totp_secret_nonce"],
+                    row["totp_secret_ciphertext"],
+                )
+            except (DecryptionError, UnicodeDecodeError):
+                secret = None
+
+        if re.fullmatch(r"\d{6}", code):
+            if secret is None:
+                error = "Authenticator data is unavailable. Use a recovery code."
+            else:
+                counter = verify_totp(secret, code)
+                if counter is not None:
+                    cursor = conn.execute(
+                        """
+                        UPDATE users SET totp_last_counter = ?
+                        WHERE id = ? AND (totp_last_counter IS NULL OR totp_last_counter < ?)
+                        """,
+                        (counter, row["id"], counter),
+                    )
+                    if cursor.rowcount == 1:
+                        conn.commit()
+                        _complete_pending_login()
+                        return redirect(url_for("main.index"))
+                    error = "That code was already used. Wait for a new code."
+                else:
+                    error = "Invalid authentication code."
+        else:
+            normalized = normalize_recovery_code(code)
+            if normalized:
+                cursor = conn.execute(
+                    """
+                    UPDATE recovery_codes SET used_at = ?
+                    WHERE user_id = ? AND code_hash = ? AND used_at IS NULL
+                    """,
+                    (
+                        _utc_now(),
+                        row["id"],
+                        hash_recovery_code(row["id"], normalized),
+                    ),
+                )
+                if cursor.rowcount == 1:
+                    conn.commit()
+                    _complete_pending_login()
+                    return redirect(url_for("main.index"))
+            error = "Invalid authentication or recovery code."
+
+        g.session.pending_attempts += 1
+        remaining = TOTP_MAX_ATTEMPTS - g.session.pending_attempts
+        if remaining <= 0:
+            _clear_pending_login()
+            _flash("error", "Too many authentication attempts. Log in again.")
+            return redirect(url_for("main.login"))
+        error = f"{error} {remaining} attempt{'s' if remaining != 1 else ''} left."
+
+    return render_template(
+        "login_verify.html",
+        username=g.session.pending_username,
+        error=error,
+        totp_enabled=row["totp_secret_ciphertext"] is not None,
+        passkey_count=conn.execute(
+            "SELECT COUNT(*) FROM passkeys WHERE user_id = ?",
+            (g.session.pending_user_id,),
+        ).fetchone()[0],
+        recovery_remaining=_recovery_codes_remaining(
+            g.session.pending_user_id
+        ),
+    )
+
+
+@bp.post("/login/verify/cancel")
+def cancel_second_factor_login():
+    _clear_pending_login()
+    return redirect(url_for("main.login"))
+
+
+@bp.post("/login/passkey/options")
+def login_passkey_options():
+    if not WEBAUTHN_AVAILABLE:
+        return jsonify(error="Passkeys are not available on this server."), 503
+    if not _pending_login_valid():
+        return jsonify(error="Your login expired. Start again."), 401
+
+    rows = get_db().execute(
+        "SELECT credential_id, transports FROM passkeys WHERE user_id = ?",
+        (g.session.pending_user_id,),
+    ).fetchall()
+    if not rows:
+        return jsonify(error="No passkeys are registered for this account."), 400
+
+    options = generate_authentication_options(
+        rp_id=_webauthn_rp_id(),
+        allow_credentials=_passkey_descriptors(rows),
+        user_verification=UserVerificationRequirement.REQUIRED,
+    )
+    _set_webauthn_challenge(
+        "authenticate", g.session.pending_user_id, options.challenge
+    )
+    return current_app.response_class(
+        options_to_json(options), mimetype="application/json"
+    )
+
+
+@bp.post("/login/passkey/verify")
+def login_passkey_verify():
+    if not WEBAUTHN_AVAILABLE:
+        return jsonify(error="Passkeys are not available on this server."), 503
+    if not _pending_login_valid():
+        return jsonify(error="Your login expired. Start again."), 401
+
+    data = request.get_json(silent=True)
+    credential = data.get("credential") if isinstance(data, dict) else None
+    if not isinstance(credential, dict):
+        return jsonify(error="Invalid passkey response."), 400
+
+    challenge = _pop_webauthn_challenge(
+        "authenticate", g.session.pending_user_id
+    )
+    if challenge is None:
+        return jsonify(error="Passkey challenge expired. Try again."), 400
+
+    try:
+        credential_id = base64url_to_bytes(credential.get("rawId", ""))
+    except (ValueError, TypeError, binascii.Error):
+        return jsonify(error="Invalid passkey response."), 400
+
+    conn = get_db()
+    row = conn.execute(
+        """
+        SELECT * FROM passkeys
+        WHERE credential_id = ? AND user_id = ?
+        """,
+        (credential_id, g.session.pending_user_id),
+    ).fetchone()
+    if row is None:
+        return jsonify(error="Passkey could not be verified."), 400
+
+    try:
+        verified = verify_authentication_response(
+            credential=credential,
+            expected_challenge=challenge,
+            expected_rp_id=_webauthn_rp_id(),
+            expected_origin=_webauthn_origin(),
+            credential_public_key=row["public_key"],
+            credential_current_sign_count=row["sign_count"],
+            require_user_verification=True,
+        )
+    except WebAuthnException:
+        return jsonify(error="Passkey could not be verified."), 400
+
+    if (
+        row["sign_count"] > 0
+        and verified.new_sign_count > 0
+        and verified.new_sign_count <= row["sign_count"]
+    ):
+        return jsonify(error="Passkey could not be verified."), 400
+
+    conn.execute(
+        "UPDATE passkeys SET sign_count = ?, last_used_at = ? WHERE id = ?",
+        (
+            max(row["sign_count"], verified.new_sign_count),
+            _utc_now(),
+            row["id"],
+        ),
+    )
+    conn.commit()
+    _complete_pending_login()
+    return jsonify(ok=True, redirect=url_for("main.index"))
 
 
 @bp.post("/logout")
@@ -432,6 +896,252 @@ def logout():
     g.set_session_cookie = False
     g.clear_session_cookie = True
     return redirect(url_for("main.login"))
+
+
+@bp.get("/account")
+@login_required
+def account():
+    return render_template("account.html", **_account_context())
+
+
+@bp.post("/account/passkeys/options")
+@login_required
+def passkey_registration_options():
+    if not WEBAUTHN_AVAILABLE:
+        return jsonify(error="Passkeys are not available on this server."), 503
+
+    rows = get_db().execute(
+        "SELECT credential_id, transports FROM passkeys WHERE user_id = ?",
+        (g.user_id,),
+    ).fetchall()
+    options = generate_registration_options(
+        rp_id=_webauthn_rp_id(),
+        rp_name="todothing",
+        user_name=g.username,
+        user_id=f"todothing:{g.user_id}".encode("ascii"),
+        user_display_name=g.username,
+        authenticator_selection=AuthenticatorSelectionCriteria(
+            resident_key=ResidentKeyRequirement.PREFERRED,
+            user_verification=UserVerificationRequirement.REQUIRED,
+        ),
+        exclude_credentials=_passkey_descriptors(rows),
+    )
+    _set_webauthn_challenge("register", g.user_id, options.challenge)
+    return current_app.response_class(
+        options_to_json(options), mimetype="application/json"
+    )
+
+
+@bp.post("/account/passkeys/verify")
+@login_required
+def passkey_registration_verify():
+    if not WEBAUTHN_AVAILABLE:
+        return jsonify(error="Passkeys are not available on this server."), 503
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(error="Invalid passkey response."), 400
+    credential = data.get("credential")
+    if not isinstance(credential, dict):
+        return jsonify(error="Invalid passkey response."), 400
+    name = data.get("name", "Passkey")
+    name = name.strip()[:MAX_PASSKEY_NAME_CHARS] if isinstance(name, str) else ""
+    name = name or "Passkey"
+
+    challenge = _pop_webauthn_challenge("register", g.user_id)
+    if challenge is None:
+        return jsonify(error="Passkey challenge expired. Try again."), 400
+
+    try:
+        verified = verify_registration_response(
+            credential=credential,
+            expected_challenge=challenge,
+            expected_rp_id=_webauthn_rp_id(),
+            expected_origin=_webauthn_origin(),
+            require_user_verification=True,
+        )
+    except WebAuthnException:
+        return jsonify(error="Passkey could not be verified."), 400
+
+    transports = []
+    credential_response = credential.get("response")
+    if isinstance(credential_response, dict):
+        raw_transports = credential_response.get("transports")
+        if isinstance(raw_transports, list):
+            valid_transports = {item.value for item in AuthenticatorTransport}
+            transports = [
+                item
+                for item in raw_transports
+                if isinstance(item, str) and item in valid_transports
+            ]
+
+    conn = get_db()
+    try:
+        conn.execute(
+            """
+            INSERT INTO passkeys (
+                user_id, credential_id, public_key, sign_count,
+                transports, name, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                g.user_id,
+                verified.credential_id,
+                verified.credential_public_key,
+                verified.sign_count,
+                json.dumps(transports),
+                name,
+                _utc_now(),
+            ),
+        )
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return jsonify(error="That passkey is already registered."), 409
+
+    recovery_codes = _ensure_recovery_codes(g.user_id)
+    conn.commit()
+    if recovery_codes:
+        g.session.recovery_codes_once = recovery_codes
+    return jsonify(ok=True, reload=True)
+
+
+@bp.post("/account/passkeys/<int:passkey_id>/delete")
+@login_required
+def delete_passkey(passkey_id: int):
+    row = get_db().execute(
+        "SELECT id FROM passkeys WHERE id = ? AND user_id = ?",
+        (passkey_id, g.user_id),
+    ).fetchone()
+    if row is None:
+        abort(404)
+
+    conn = get_db()
+    conn.execute(
+        "DELETE FROM passkeys WHERE id = ? AND user_id = ?",
+        (passkey_id, g.user_id),
+    )
+    totp = conn.execute(
+        "SELECT totp_secret_ciphertext FROM users WHERE id = ?", (g.user_id,)
+    ).fetchone()
+    if not _has_passkeys(g.user_id) and totp["totp_secret_ciphertext"] is None:
+        conn.execute(
+            "DELETE FROM recovery_codes WHERE user_id = ?", (g.user_id,)
+        )
+    conn.commit()
+    _flash("success", "Passkey removed.")
+    return redirect(url_for("main.account"))
+
+
+@bp.post("/account/totp/setup")
+@login_required
+def setup_totp():
+    row = get_db().execute(
+        "SELECT totp_secret_ciphertext FROM users WHERE id = ?", (g.user_id,)
+    ).fetchone()
+    if row["totp_secret_ciphertext"] is not None:
+        _flash("error", "Two-factor authentication is already enabled.")
+        return redirect(url_for("main.account"))
+
+    g.session.pending_totp_secret = generate_secret()
+    g.session.pending_totp_created_at = time.time()
+    return redirect(url_for("main.account"))
+
+
+@bp.post("/account/totp/cancel")
+@login_required
+def cancel_totp_setup():
+    _clear_totp_setup()
+    _flash("success", "Two-factor setup cancelled.")
+    return redirect(url_for("main.account"))
+
+
+@bp.post("/account/totp/enable")
+@login_required
+def enable_totp():
+    row = get_db().execute(
+        "SELECT * FROM users WHERE id = ?", (g.user_id,)
+    ).fetchone()
+    if row["totp_secret_ciphertext"] is not None:
+        _clear_totp_setup()
+        _flash("error", "Two-factor authentication is already enabled.")
+        return redirect(url_for("main.account"))
+
+    secret = _pending_totp_setup()
+    if secret is None:
+        _flash("error", "The two-factor setup expired. Start again.")
+        return redirect(url_for("main.account"))
+
+    code = request.form.get("code", "").strip()
+    if verify_totp(secret, code) is None:
+        _flash("error", "Invalid authentication code. Try the current code.")
+        return redirect(url_for("main.account"))
+
+    nonce, ciphertext = _encrypt_totp_secret(g.session.key, g.user_id, secret)
+    conn = get_db()
+    existing_codes = conn.execute(
+        "SELECT 1 FROM recovery_codes WHERE user_id = ? LIMIT 1", (g.user_id,)
+    ).fetchone()
+    recovery_codes = [] if existing_codes else generate_recovery_codes()
+    conn.execute(
+        """
+        UPDATE users
+        SET totp_secret_nonce = ?, totp_secret_ciphertext = ?,
+            totp_enabled_at = ?, totp_last_counter = NULL
+        WHERE id = ?
+        """,
+        (nonce, ciphertext, _utc_now(), g.user_id),
+    )
+    if recovery_codes:
+        conn.execute("DELETE FROM recovery_codes WHERE user_id = ?", (g.user_id,))
+        for code in recovery_codes:
+            conn.execute(
+                "INSERT INTO recovery_codes (user_id, code_hash) VALUES (?, ?)",
+                (g.user_id, hash_recovery_code(g.user_id, code)),
+            )
+    conn.commit()
+    _store().destroy_user_sessions(g.user_id, keep=g.session_token)
+    _clear_totp_setup()
+    g.session.recovery_codes_once = recovery_codes
+    _flash("success", "Two-factor authentication enabled.")
+    return redirect(url_for("main.account"))
+
+
+@bp.post("/account/totp/disable")
+@login_required
+def disable_totp():
+    password = request.form.get("password", "")
+    row = get_db().execute(
+        "SELECT * FROM users WHERE id = ?", (g.user_id,)
+    ).fetchone()
+    key = unlock(
+        password,
+        row["salt"],
+        _kdf_params_from_row(row),
+        row["verifier"],
+    )
+    if key is None:
+        _flash("error", "Invalid password.")
+        return redirect(url_for("main.account"))
+
+    conn = get_db()
+    conn.execute(
+        """
+        UPDATE users
+        SET totp_secret_nonce = NULL, totp_secret_ciphertext = NULL,
+            totp_enabled_at = NULL, totp_last_counter = NULL
+        WHERE id = ?
+        """,
+        (g.user_id,),
+    )
+    if not _has_passkeys(g.user_id):
+        conn.execute(
+            "DELETE FROM recovery_codes WHERE user_id = ?", (g.user_id,)
+        )
+    conn.commit()
+    _store().destroy_user_sessions(g.user_id, keep=g.session_token)
+    _clear_totp_setup()
+    _flash("success", "Two-factor authentication disabled.")
+    return redirect(url_for("main.account"))
 
 
 @bp.post("/todos")

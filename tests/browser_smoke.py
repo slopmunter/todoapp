@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from todoapp import create_app
 from todoapp.crypto import KdfParams, decrypt_todo, derive_keys, encrypt_todo
+from todoapp.totp import totp
 
 
 class QuietRequestHandler(WSGIRequestHandler):
@@ -149,7 +150,21 @@ def main():
         cdp = CDP(page_target["webSocketDebuggerUrl"])
         cdp.send("Page.enable")
         cdp.send("Runtime.enable")
-        cdp.send("Page.navigate", {"url": f"http://127.0.0.1:{port}/register"})
+        cdp.send("WebAuthn.enable")
+        cdp.send(
+            "WebAuthn.addVirtualAuthenticator",
+            {
+                "options": {
+                    "protocol": "ctap2",
+                    "transport": "internal",
+                    "hasResidentKey": True,
+                    "hasUserVerification": True,
+                    "isUserVerified": True,
+                    "automaticPresenceSimulation": True,
+                }
+            },
+        )
+        cdp.send("Page.navigate", {"url": f"http://localhost:{port}/register"})
         wait_js(cdp, "document.readyState === 'complete' && !!document.querySelector('input[name=username]')")
         print("navigated:", cdp.evaluate("document.title"))
 
@@ -343,6 +358,109 @@ def main():
         for plaintext in (title, note, legacy_title, legacy_note):
             assert plaintext.encode() not in raw_database
         print("database ciphertext verified, encrypted todo rows:", len(rows))
+
+        # Enroll TOTP in the UI, then log out and complete a TOTP challenge.
+        cdp.evaluate("document.querySelector('.username').click(); true")
+        wait_js(cdp, "location.pathname === '/account'", timeout=15)
+        cdp.evaluate(
+            "document.querySelector('form[action=\"/account/totp/setup\"]').requestSubmit(); true"
+        )
+        wait_js(cdp, "!!document.querySelector('#totp-secret')", timeout=15)
+        totp_secret = cdp.evaluate(
+            "document.querySelector('#totp-secret').dataset.secret"
+        )
+        cdp.evaluate(
+            f"""
+            (() => {{
+              const form = document.querySelector('form[action="/account/totp/enable"]');
+              form.querySelector('input[name=code]').value = {json.dumps(totp(totp_secret))};
+              form.requestSubmit();
+              return true;
+            }})()
+            """
+        )
+        wait_js(
+            cdp,
+            "document.querySelectorAll('.recovery-code').length === 10",
+            timeout=20,
+        )
+        recovery_codes = cdp.evaluate(
+            "[...document.querySelectorAll('.recovery-code')].map(e => e.textContent)"
+        )
+        assert len(recovery_codes) == 10
+        print("TOTP enabled, recovery codes shown")
+
+        cdp.evaluate(
+            "document.querySelector('form[action=\"/logout\"]').requestSubmit(); true"
+        )
+        wait_js(cdp, "location.pathname === '/login'", timeout=15)
+        cdp.evaluate(
+            """
+            (() => {
+              const form = document.querySelector('form[action="/login"]');
+              form.querySelector('input[name=username]').value = 'browseruser';
+              form.querySelector('input[name=password]').value = 'correct horse battery staple';
+              form.requestSubmit();
+              return true;
+            })()
+            """
+        )
+        wait_js(cdp, "location.pathname === '/login/verify'", timeout=15)
+        cdp.evaluate(
+            f"""
+            (() => {{
+              const form = document.querySelector('form[action="/login/verify"]');
+              form.querySelector('input[name=code]').value = {json.dumps(totp(totp_secret))};
+              form.requestSubmit();
+              return true;
+            }})()
+            """
+        )
+        wait_js(cdp, "location.pathname === '/' && document.body.textContent.includes('Your todos')", timeout=20)
+        print("TOTP login challenge completed")
+
+        # Register a passkey, then use it as the second factor instead of TOTP.
+        cdp.evaluate("document.querySelector('.username').click(); true")
+        wait_js(cdp, "location.pathname === '/account'", timeout=15)
+        cdp.evaluate(
+            """
+            (() => {
+              document.querySelector('#passkey-name').value = 'Headless passkey';
+              document.querySelector('#add-passkey').click();
+              return true;
+            })()
+            """
+        )
+        wait_js(
+            cdp,
+            "[...document.querySelectorAll('.passkey-list strong')].some(e => e.textContent.includes('Headless passkey'))",
+            timeout=30,
+        )
+        print("passkey registered")
+
+        cdp.evaluate(
+            "document.querySelector('form[action=\"/logout\"]').requestSubmit(); true"
+        )
+        wait_js(cdp, "location.pathname === '/login'", timeout=15)
+        cdp.evaluate(
+            """
+            (() => {
+              const form = document.querySelector('form[action="/login"]');
+              form.querySelector('input[name=username]').value = 'browseruser';
+              form.querySelector('input[name=password]').value = 'correct horse battery staple';
+              form.requestSubmit();
+              return true;
+            })()
+            """
+        )
+        wait_js(cdp, "location.pathname === '/login/verify'", timeout=15)
+        cdp.evaluate("document.querySelector('#use-passkey').click(); true")
+        wait_js(
+            cdp,
+            "location.pathname === '/' && document.body.textContent.includes('Your todos')",
+            timeout=30,
+        )
+        print("passkey login completed")
     finally:
         if cdp is not None:
             cdp.close()

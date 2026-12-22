@@ -17,7 +17,7 @@
       </a>
       <nav class="site-nav" aria-label="Account">
         {% if current_username %}
-          <span class="username">{{ current_username }}</span>
+          <a class="username" href="{{ url_for('main.account') }}">{{ current_username }}</a>
           <form method="post" action="{{ url_for('main.logout') }}" class="inline-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <button type="submit" class="link-button">Log out</button>

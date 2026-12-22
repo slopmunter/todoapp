@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Two-factor authentication · todothing{% endblock %}
+{% block content %}
+<section class="auth-card">
+  <h1>Two-factor authentication</h1>
+  <p class="subtitle">
+    Verify the second factor{% if username %} for <strong>{{ username }}</strong>{% endif %}.
+  </p>
+
+  {% if error %}
+    <div class="flash flash-error" role="alert">{{ error }}</div>
+  {% endif %}
+
+  {% if passkey_count %}
+    <div class="passkey-challenge">
+      <h2>Use a passkey</h2>
+      <p class="hint">Your browser or device will ask for your fingerprint, face, PIN or security key.</p>
+      <button id="use-passkey" type="button" class="primary">Use a passkey</button>
+      <p id="passkey-status" class="vault-status" role="status"></p>
+    </div>
+  {% endif %}
+
+  {% if passkey_count and (totp_enabled or recovery_remaining) %}
+    <div class="divider"><span>or</span></div>
+  {% endif %}
+
+  {% if totp_enabled or recovery_remaining %}
+    <form method="post" action="{{ url_for('main.login_verify') }}" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>
+        {% if totp_enabled and recovery_remaining %}
+          Authenticator or recovery code
+        {% elif totp_enabled %}
+          Authenticator code
+        {% else %}
+          Recovery code
+        {% endif %}
+        <input type="text" name="code" maxlength="32" inputmode="text"
+               autocomplete="one-time-code" spellcheck="false" required
+               {% if not passkey_count %}autofocus{% endif %}>
+      </label>
+      <button type="submit" class="primary">Verify code</button>
+    </form>
+  {% endif %}
+
+  <form method="post" action="{{ url_for('main.cancel_second_factor_login') }}" class="switch">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="link-button">Start over</button>
+  </form>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='webauthn.js') }}" defer></script>
+{% endblock %}
