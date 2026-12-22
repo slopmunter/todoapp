@@ -35,7 +35,7 @@
         {% else %}
           Recovery code
         {% endif %}
-        <input type="text" name="code" maxlength="32" inputmode="text"
+        <input type="text" name="code" maxlength="99" inputmode="text"
                autocomplete="one-time-code" spellcheck="false" required
                {% if not passkey_count %}autofocus{% endif %}>
       </label>

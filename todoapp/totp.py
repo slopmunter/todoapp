@@ -91,8 +91,8 @@ def provisioning_uri(secret: str, username: str, issuer: str = "todothing") -> s
 def generate_recovery_codes(count: int = RECOVERY_CODE_COUNT) -> list[str]:
     codes: set[str] = set()
     while len(codes) < count:
-        raw = secrets.token_hex(8).upper()
-        codes.add(f"{raw[:4]}-{raw[4:8]}-{raw[8:12]}-{raw[12:]}")
+        raw = secrets.token_hex(16).upper()
+        codes.add(f"{raw[:4]}-{raw[4:8]}-{raw[8:12]}-{raw[12:16]}-{raw[16:20]}-{raw[20:24]}-{raw[24:28]}-{raw[28:]}")
     return sorted(codes)
 
 
