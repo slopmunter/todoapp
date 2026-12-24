@@ -766,6 +766,14 @@ summary.ghost::-webkit-details-marker {
   margin-top: 0.5rem;
 }
 
+.offline-card .hint {
+  margin-bottom: 1.1rem;
+}
+
+.offline-card .button {
+  width: 100%;
+}
+
 .site-footer {
   display: flex;
   flex-wrap: wrap;

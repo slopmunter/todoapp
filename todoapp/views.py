@@ -22,6 +22,7 @@ from flask import (
     redirect,
     render_template,
     request,
+    send_from_directory,
     url_for,
 )
 
@@ -556,6 +557,31 @@ def _decrypt_owned(row) -> dict | None:
 def healthz():
     get_db().execute("SELECT 1").fetchone()
     return {"status": "ok"}
+
+
+@bp.get("/manifest.webmanifest")
+def pwa_manifest():
+    response = send_from_directory(
+        current_app.static_folder,
+        "manifest.webmanifest",
+        mimetype="application/manifest+json",
+        max_age=0,
+    )
+    response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
+@bp.get("/sw.js")
+def service_worker():
+    response = send_from_directory(
+        current_app.static_folder,
+        "sw.js",
+        mimetype="text/javascript",
+        max_age=0,
+    )
+    response.headers["Cache-Control"] = "no-cache, max-age=0, must-revalidate"
+    response.headers["Service-Worker-Allowed"] = "/"
+    return response
 
 
 @bp.get("/")

@@ -15,6 +15,7 @@ is unlocked.
 - SQLite storage with no plaintext todo content
 - Automatic migration of legacy server-encrypted titles and notes
 - Server-rendered UI shell, no external assets or CDN dependencies
+- Installable Progressive Web App with a local manifest, icons and offline fallback
 - Optional per-user TOTP two-factor login with one-time recovery codes
 - Optional passkeys (WebAuthn) as a phishing-resistant second factor
 - Docker image runs as a non-root user; the Compose setup uses a read-only root filesystem
@@ -35,6 +36,27 @@ set `COOKIE_SECURE=1` in `.env` before starting it. Browser cryptography also
 requires a secure context: HTTPS or localhost. Plain HTTP on a LAN IP will show
 the private vault as unavailable. If the app is exposed to the internet, add
 login/registration rate limiting at the proxy.
+
+## Progressive Web App
+
+todothing can be installed as a standalone app from a supporting browser's
+address bar or install menu. The PWA assets are served locally and require no
+CDN or build step.
+
+- `/manifest.webmanifest` declares the app name, standalone display mode,
+  theme colors, and local 192px/512px/maskable icons.
+- `/sw.js` is registered at the root scope. It precaches only the manifest,
+  icons, CSS, JavaScript, and a generic `/static/offline.html` page.
+- Navigation requests always go to the network so authenticated HTML, CSRF
+  tokens, todo data, and decrypted private-vault content are never written to
+  Cache Storage. API and non-GET requests are never intercepted or cached.
+- When the server is unreachable, navigating to the app shows the generic
+  offline page with a retry link. Todos are not available offline.
+- The app works normally if service workers are unavailable or registration
+  fails. Like browser cryptography and passkeys, service workers require a
+  secure context (HTTPS or localhost).
+- If static assets change, bump `CACHE_NAME` in `todoapp/static/sw.js` to
+  refresh the precache.
 
 ## Private vault
 
@@ -211,12 +233,14 @@ pytest -q
 The pytest suite covers password-derived metadata encryption, browser-content
 ciphertext storage, vault configuration, legacy-content migration, TOTP
 enrollment/login/recovery/replay prevention, passkey endpoint basics,
-cross-user isolation, CSRF checks, login failures, session invalidation and
-schema migration.
+cross-user isolation, CSRF checks, login failures, session invalidation,
+schema migration, and PWA manifest, header and cache-allowlist invariants.
 
 An optional browser smoke test exercises the real WebCrypto UI with Chromium
 (it is not part of `pytest`, and requires Chromium plus `websocket-client`
-from `requirements-dev.txt`):
+from `requirements-dev.txt`). It also checks Chromium's PWA installability,
+service-worker scope and cache contents, the offline fallback, and that API
+requests are not served from cache offline:
 
 ```bash
 python tests/browser_smoke.py
@@ -234,6 +258,11 @@ todoapp/
   views.py       routes, todo operations, TOTP and content migration APIs
   templates/     server-rendered pages
   static/
+    manifest.webmanifest  PWA manifest
+    sw.js                service worker (public static cache + offline page)
+    pwa.js               optional service-worker registration
+    offline.html         generic offline fallback
+    icons/               local app icons
     notes.js     browser-only private-vault encryption
     webauthn.js  passkey registration and login
     app.js       small UI helpers

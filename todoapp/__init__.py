@@ -79,7 +79,13 @@ def create_app(test_config: dict | None = None) -> Flask:
         if (
             session is None
             and request.method == "GET"
-            and request.endpoint not in {"static", "main.healthz"}
+            and request.endpoint
+            not in {
+                "static",
+                "main.healthz",
+                "main.pwa_manifest",
+                "main.service_worker",
+            }
         ):
             session = store.create()
             g.set_session_cookie = True
@@ -133,10 +139,13 @@ def create_app(test_config: dict | None = None) -> Flask:
         response.headers.setdefault(
             "Content-Security-Policy",
             "default-src 'self'; script-src 'self'; style-src 'self'; "
-            "img-src 'self' data:; form-action 'self'; base-uri 'none'; "
+            "img-src 'self' data:; connect-src 'self'; worker-src 'self'; "
+            "manifest-src 'self'; form-action 'self'; base-uri 'none'; "
             "object-src 'none'; frame-ancestors 'none'",
         )
-        if request.endpoint != "static":
+        if request.endpoint in {"main.pwa_manifest", "main.service_worker"}:
+            response.headers.setdefault("Cache-Control", "no-cache")
+        elif request.endpoint != "static":
             response.headers.setdefault("Cache-Control", "no-store")
         if app.config["COOKIE_SECURE"]:
             response.headers.setdefault(

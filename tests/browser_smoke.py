@@ -85,6 +85,19 @@ def wait_js(cdp, expression, timeout=25, label=None):
     raise TimeoutError(f"timed out waiting for {label or expression}: {last_error}")
 
 
+def wait_async_js(cdp, expression, timeout=25, label=None):
+    deadline = time.time() + timeout
+    last_error = None
+    while time.time() < deadline:
+        try:
+            if cdp.evaluate(expression, await_promise=True):
+                return
+        except Exception as exc:
+            last_error = exc
+        time.sleep(0.15)
+    raise TimeoutError(f"timed out waiting for {label or expression}: {last_error}")
+
+
 def main():
     if shutil.which("chromium") is None:
         raise SystemExit("Chromium is required for the browser smoke test.")
@@ -109,8 +122,28 @@ def main():
         request_handler=QuietRequestHandler,
     )
     port = server.server_port
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+
+    def stop_server():
+        nonlocal server, server_thread
+        if server is not None and server_thread.is_alive():
+            server.shutdown()
+            server.server_close()
+            server_thread.join(timeout=5)
+        server = None
+
+    def start_server():
+        nonlocal server, server_thread
+        server = make_server(
+            "127.0.0.1",
+            port,
+            app,
+            threaded=True,
+            request_handler=QuietRequestHandler,
+        )
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
 
     chrome_port = free_port()
     profile = tempfile.mkdtemp(prefix="todothing-chrome-")
@@ -361,7 +394,7 @@ def main():
 
         # Enroll TOTP in the UI, then log out and complete a TOTP challenge.
         cdp.evaluate("document.querySelector('.username').click(); true")
-        wait_js(cdp, "location.pathname === '/account'", timeout=15)
+        wait_js(cdp, "location.pathname === '/account' && document.readyState === 'complete'", timeout=15)
         cdp.evaluate(
             "document.querySelector('form[action=\"/account/totp/setup\"]').requestSubmit(); true"
         )
@@ -405,7 +438,7 @@ def main():
             })()
             """
         )
-        wait_js(cdp, "location.pathname === '/login/verify'", timeout=15)
+        wait_js(cdp, "location.pathname === '/login/verify' && document.readyState === 'complete'", timeout=15)
         cdp.evaluate(
             f"""
             (() => {{
@@ -421,7 +454,7 @@ def main():
 
         # Register a passkey, then use it as the second factor instead of TOTP.
         cdp.evaluate("document.querySelector('.username').click(); true")
-        wait_js(cdp, "location.pathname === '/account'", timeout=15)
+        wait_js(cdp, "location.pathname === '/account' && document.readyState === 'complete'", timeout=15)
         cdp.evaluate(
             """
             (() => {
@@ -453,7 +486,7 @@ def main():
             })()
             """
         )
-        wait_js(cdp, "location.pathname === '/login/verify'", timeout=15)
+        wait_js(cdp, "location.pathname === '/login/verify' && document.readyState === 'complete'", timeout=15)
         cdp.evaluate("document.querySelector('#use-passkey').click(); true")
         wait_js(
             cdp,
@@ -461,6 +494,123 @@ def main():
             timeout=30,
         )
         print("passkey login completed")
+
+        # Progressive Web App: installable manifest, root-scoped service worker,
+        # public-only cache, and a generic offline fallback.
+        manifest_info = cdp.send("Page.getAppManifest")
+        assert manifest_info.get("errors") == [], manifest_info.get("errors")
+        manifest = json.loads(manifest_info["data"])
+        assert manifest["display"] == "standalone"
+        assert manifest["start_url"] == "/"
+        assert manifest["scope"] == "/"
+        installability = cdp.send("Page.getInstallabilityErrors")
+        assert installability.get("installabilityErrors") == [], installability
+        print("PWA manifest installable:", manifest["name"])
+
+        wait_async_js(
+            cdp,
+            "navigator.serviceWorker.ready.then(() => Boolean(navigator.serviceWorker.controller))",
+            timeout=20,
+            label="service worker controlling the page",
+        )
+        print("service worker active and controlling")
+
+        cache_info = cdp.evaluate(
+            """
+            (async () => {
+              const names = await caches.keys();
+              const entries = {};
+              for (const name of names) {
+                const cache = await caches.open(name);
+                entries[name] = (await cache.keys()).map(
+                  (request) => new URL(request.url).pathname,
+                );
+              }
+              return { names, entries };
+            })()
+            """,
+            await_promise=True,
+        )
+        assert cache_info["names"], cache_info
+        assert all(
+            name.startswith("todothing-static-") for name in cache_info["names"]
+        ), cache_info["names"]
+        cached_paths = []
+        for name in cache_info["names"]:
+            cached_paths.extend(cache_info["entries"][name])
+        assert "/static/offline.html" in cached_paths
+        assert "/static/style.css" in cached_paths
+        assert "/manifest.webmanifest" in cached_paths
+        for path in cached_paths:
+            assert (
+                path == "/manifest.webmanifest" or path.startswith("/static/")
+            ), path
+            assert not path.startswith("/api/"), path
+            assert path not in {"/", "/login", "/account", "/register"}, path
+
+        csrf_value = cdp.evaluate(
+            "document.querySelector('meta[name=csrf-token]').content"
+        )
+        sensitive = [
+            title.encode(),
+            note.encode(),
+            legacy_title.encode(),
+            legacy_note.encode(),
+            b"browseruser",
+            csrf_value.encode(),
+        ]
+        cached_contents = cdp.evaluate(
+            """
+            (async () => {
+              const out = [];
+              for (const name of await caches.keys()) {
+                const cache = await caches.open(name);
+                for (const request of await cache.keys()) {
+                  const response = await cache.match(request);
+                  out.push(await response.text());
+                }
+              }
+              return out;
+            })()
+            """,
+            await_promise=True,
+        )
+        for body in cached_contents:
+            encoded = body.encode()
+            for marker in sensitive:
+                assert marker not in encoded, marker
+        print("cache contains only public static assets:", len(cached_paths))
+
+        # Take the server down to simulate a real network outage; headless
+        # Chromium's offline emulation does not reliably propagate into
+        # service-worker fetches.
+        stop_server()
+        cdp.send("Page.navigate", {"url": f"http://localhost:{port}/"})
+        wait_js(
+            cdp,
+            "document.body && document.body.textContent.includes(\"You're offline\") && !!document.querySelector('.offline-card')",
+            timeout=20,
+            label="offline fallback page",
+        )
+        assert "Your todos" not in cdp.evaluate("document.body.textContent")
+        print("offline navigation shows the generic offline page")
+
+        api_offline = cdp.evaluate(
+            "fetch('/api/legacy-content').then((response) => 'http:' + response.status).catch(() => 'network-error')",
+            await_promise=True,
+        )
+        assert api_offline == "network-error", api_offline
+        print("API requests are not served from cache while offline")
+
+        start_server()
+        cdp.send("Page.navigate", {"url": f"http://localhost:{port}/"})
+        wait_js(
+            cdp,
+            "location.pathname === '/' && document.body.textContent.includes('Your todos')",
+            timeout=25,
+            label="online navigation after offline test",
+        )
+        print("online navigation recovered")
     finally:
         if cdp is not None:
             cdp.close()
@@ -469,7 +619,9 @@ def main():
             chrome.wait(timeout=5)
         except subprocess.TimeoutExpired:
             chrome.kill()
-        server.shutdown()
+        if server is not None and server_thread.is_alive():
+            server.shutdown()
+            server.server_close()
         shutil.rmtree(db_dir, ignore_errors=True)
         shutil.rmtree(profile, ignore_errors=True)
 
